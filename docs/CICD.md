@@ -60,6 +60,97 @@ GitHub repository -> Settings -> Secrets and variables -> Actions -> Repository 
 
 mas, como o workflow usa `environment: dev`, manter o secret no environment `dev` deixa o acesso mais controlado.
 
+## Configuracao de secrets e variables no GitHub
+
+Como os workflows usam `environment: dev`, configure os valores em:
+
+```text
+GitHub repository
+  -> Settings
+  -> Environments
+  -> dev
+```
+
+Dentro do environment `dev`, use:
+
+- `Environment secrets` para valores sensiveis.
+- `Environment variables` para valores nao sensiveis.
+
+### Environment secrets
+
+Crie estes secrets:
+
+```text
+AWS_ROLE_TO_ASSUME=<output github_actions_role_arn do Terraform>
+DEPLOYTRACK_EMAIL=<email usado para login na DeployTrack>
+DEPLOYTRACK_PASSWORD=<senha usada para login na DeployTrack>
+```
+
+Para a pipeline de destruicao, prefira uma role separada:
+
+```text
+AWS_TERRAFORM_ROLE_TO_ASSUME=<arn-da-role-com-permissao-de-terraform>
+```
+
+Se `AWS_TERRAFORM_ROLE_TO_ASSUME` nao existir, o workflow `destroy-dev.yml` tenta usar `AWS_ROLE_TO_ASSUME`. Isso so funciona se essa role tambem tiver permissoes suficientes para ler o state remoto e destruir os recursos.
+
+### Environment variables
+
+Crie estas variables:
+
+```text
+DEPLOYTRACK_HEALTH_URL=http://<alb-dns>/health
+ORDERS_HEALTH_URL=http://<alb-dns>/orders/health
+DEPLOYTRACK_API_BASE_URL=http://<alb-dns>
+```
+
+Para a pipeline de destruicao com Terraform state em S3:
+
+```text
+TF_STATE_BUCKET=<bucket-s3-do-terraform-state>
+TF_STATE_KEY=deploytrack/dev/terraform.tfstate
+TF_STATE_DYNAMODB_TABLE=<tabela-dynamodb-de-lock>
+```
+
+`TF_STATE_DYNAMODB_TABLE` e opcional. Use somente se o backend S3 foi configurado com lock em DynamoDB.
+
+### Como obter os valores da infraestrutura
+
+Depois de aplicar a infraestrutura, rode:
+
+```bash
+terraform -chdir=terraform/environments/dev output
+```
+
+Mapeie os outputs assim:
+
+```text
+github_actions_role_arn -> AWS_ROLE_TO_ASSUME
+deploytrack_health_url  -> DEPLOYTRACK_HEALTH_URL
+orders_health_url       -> ORDERS_HEALTH_URL
+alb_dns_name            -> DEPLOYTRACK_API_BASE_URL, usando http://<alb_dns_name>
+```
+
+Exemplo:
+
+```text
+alb_dns_name = deploytrack-dev-alb-123456.us-east-1.elb.amazonaws.com
+```
+
+Configure:
+
+```text
+DEPLOYTRACK_API_BASE_URL=http://deploytrack-dev-alb-123456.us-east-1.elb.amazonaws.com
+DEPLOYTRACK_HEALTH_URL=http://deploytrack-dev-alb-123456.us-east-1.elb.amazonaws.com/health
+ORDERS_HEALTH_URL=http://deploytrack-dev-alb-123456.us-east-1.elb.amazonaws.com/orders/health
+```
+
+### Observacao sobre state local
+
+Se a infraestrutura foi criada com state local, o arquivo `terraform.tfstate` fica na maquina onde o `terraform apply` foi executado. Nesse caso, a pipeline `destroy-dev.yml` nao consegue destruir os recursos ate que esse state seja migrado para um backend remoto, como S3.
+
+Sem o state original, o Terraform nao tem como saber automaticamente quais recursos pertencem a essa stack.
+
 ## DeployTrack API
 
 Workflow:
@@ -142,3 +233,48 @@ status = Failed
 ```
 
 Isso demonstra o principal valor da DeployTrack: rastrear deploys reais de outra aplicacao.
+
+## Destruicao da infraestrutura dev
+
+Workflow:
+
+```text
+.github/workflows/destroy-dev.yml
+```
+
+Essa pipeline e manual e foi desenhada para evitar destruicao acidental:
+
+```text
+Actions
+  -> destroy-dev
+  -> Run workflow
+  -> confirmation = destroy dev
+  -> apply_destroy = true
+```
+
+Fluxo:
+
+```text
+Validar confirmacao
+  -> configurar credenciais AWS via OIDC
+  -> inicializar Terraform com state remoto S3
+  -> terraform validate
+  -> terraform plan -destroy
+  -> terraform show
+  -> terraform apply do plano, somente se apply_destroy = true
+```
+
+Variaveis usadas no environment `dev` do GitHub:
+
+- `TF_STATE_BUCKET`: bucket S3 onde esta o `terraform.tfstate`.
+- `TF_STATE_KEY`: caminho do state no bucket. Padrao: `deploytrack/dev/terraform.tfstate`.
+- `TF_STATE_DYNAMODB_TABLE`: tabela DynamoDB para lock do state, opcional.
+
+Secrets usados:
+
+- `AWS_TERRAFORM_ROLE_TO_ASSUME`: role OIDC com permissoes para ler o state remoto e destruir os recursos Terraform.
+- `AWS_ROLE_TO_ASSUME`: fallback caso voce prefira usar o mesmo nome de secret, desde que a role tenha permissoes de Terraform.
+
+Importante: o projeto originalmente usa state local quando voce roda `terraform init` sem backend remoto. Para destruir recursos via GitHub Actions, primeiro migre o state para um backend acessivel pela pipeline, como S3. Sem o mesmo state usado no `apply`, o Terraform nao sabe quais recursos precisa destruir.
+
+A role criada pelo Terraform para deploy da aplicacao (`github_actions_role_arn`) foi pensada para ECR/ECS deploy e nao necessariamente possui permissoes suficientes para `terraform destroy`. Use uma role separada para operacoes de infraestrutura quando possivel.

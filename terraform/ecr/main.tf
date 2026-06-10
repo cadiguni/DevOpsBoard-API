@@ -9,6 +9,7 @@ locals {
 resource "aws_ecr_repository" "deploytrack" {
   name                 = "${var.project_name}/deploytrack-api"
   image_tag_mutability = "MUTABLE"
+  force_delete         = true
 
   image_scanning_configuration {
     scan_on_push = true
@@ -20,6 +21,7 @@ resource "aws_ecr_repository" "deploytrack" {
 resource "aws_ecr_repository" "orders" {
   name                 = "${var.project_name}/orders-api"
   image_tag_mutability = "MUTABLE"
+  force_delete         = true
 
   image_scanning_configuration {
     scan_on_push = true
